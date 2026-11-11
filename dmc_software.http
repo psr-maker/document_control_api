@@ -1,0 +1,6 @@
+@dmc_software_HostAddress = http://localhost:5238
+
+GET {{dmc_software_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
