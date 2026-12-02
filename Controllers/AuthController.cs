@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using System.Collections.Concurrent;
 using System.Security.Claims;
 using static dmc_software.Models.Requests;
 
@@ -14,6 +15,7 @@ namespace dmc_software.Controllers
     public class AuthController : ControllerBase
     {
         private readonly AppDbContext _context;
+        private static readonly ConcurrentDictionary<string, LoginAttempt> _loginAttempts = new();
 
         public AuthController(AppDbContext context)
         {
@@ -37,6 +39,17 @@ namespace dmc_software.Controllers
                 });
             }
 
+            string emailKey = request.Email.Trim().ToLowerInvariant();
+            if (_loginAttempts.TryGetValue(emailKey, out var blocked) &&
+                blocked.LockedUntil > DateTime.UtcNow)
+            {
+                return StatusCode(429, new
+                {
+                    success = false,
+                    message = "Too many sign-in attempts. Wait a few minutes and try again."
+                });
+            }
+
             // Find user and load Role
             var user = await _context.Users
                 .Include(u => u.Role)
@@ -44,28 +57,16 @@ namespace dmc_software.Controllers
                     u.Email.ToLower() == request.Email.Trim().ToLower());
 
             if (user == null)
-            {
-                return Unauthorized(new
-                {
-                    success = false,
-                    message = "Invalid email or password"
-                });
-            }
+                return FailedLogin(emailKey);
 
             // Check MT and Admin email with RoleId
             if (request.Email.Trim().Equals(
                 "MT@Control12",
                 StringComparison.OrdinalIgnoreCase))
             {
-                if (user.Role == null ||
-                    user.Role.RoleName != "MT")
-                {
-                    return Unauthorized(new
-                    {
-                        success = false,
-                        message = "Invalid email or password"
-                    });
-                }
+                var roleName = user.Role?.RoleName ?? "";
+                if (roleName != "MT" && roleName != "MD")
+                    return FailedLogin(emailKey);
             }
             else if (request.Email.Trim().Equals(
                 "Admin@control12",
@@ -73,13 +74,7 @@ namespace dmc_software.Controllers
             {
                 if (user.Role == null ||
                     user.Role.RoleName != "Admin")
-                {
-                    return Unauthorized(new
-                    {
-                        success = false,
-                        message = "Invalid email or password"
-                    });
-                }
+                    return FailedLogin(emailKey);
             }
 
             // Check user status
@@ -92,20 +87,22 @@ namespace dmc_software.Controllers
                 });
             }
 
-            // Verify BCrypt password
-            bool isPasswordValid = BCrypt.Net.BCrypt.Verify(
-                request.Password,
-                user.Password
-            );
+            bool isPasswordValid;
+            try
+            {
+                isPasswordValid = BCrypt.Net.BCrypt.Verify(
+                    request.Password,
+                    user.Password);
+            }
+            catch
+            {
+                isPasswordValid = false;
+            }
 
             if (!isPasswordValid)
-            {
-                return Unauthorized(new
-                {
-                    success = false,
-                    message = "Invalid email or password"
-                });
-            }
+                return FailedLogin(emailKey);
+
+            _loginAttempts.TryRemove(emailKey, out _);
 
             // Create claims
             var claims = new List<Claim>
@@ -161,6 +158,29 @@ namespace dmc_software.Controllers
                 message = "Logout successful"
             });
         }
+
+        private IActionResult FailedLogin(string emailKey)
+        {
+            _loginAttempts.AddOrUpdate(
+                emailKey,
+                _ => new LoginAttempt(1, DateTime.MinValue),
+                (_, current) =>
+                {
+                    int count = current.Count + 1;
+                    var lockedUntil = count >= 5
+                        ? DateTime.UtcNow.AddMinutes(5)
+                        : DateTime.MinValue;
+                    return new LoginAttempt(lockedUntil == DateTime.MinValue ? count : 0, lockedUntil);
+                });
+
+            return Unauthorized(new
+            {
+                success = false,
+                message = "Invalid email or password"
+            });
+        }
+
+        private readonly record struct LoginAttempt(int Count, DateTime LockedUntil);
 
         // CHECK LOGGED-IN USER
         [HttpGet("me")]
