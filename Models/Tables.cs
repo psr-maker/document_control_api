@@ -212,6 +212,17 @@ namespace dmc_software.Models
             public DateTime CreatedAt { get; set; }
         }
 
+        public class AuditLog
+        {
+            [Key]
+            public int AuditId { get; set; }
+            public int UserId { get; set; }
+            public string ActorName { get; set; } = "";
+            public string Action { get; set; } = "";
+            public string Detail { get; set; } = "";
+            public DateTime CreatedAt { get; set; }
+        }
+
 
     }
 

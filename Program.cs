@@ -116,6 +116,7 @@ await using (var scope = app.Services.CreateAsyncScope())
     await EnsureMdRoleName(db);
     await EnsureDocumentAccess(db);
     await EnsureDocumentAcknowledgements(db);
+    await EnsureAuditLog(db);
 }
 
 app.Run();
@@ -128,6 +129,29 @@ static async Task EnsureMdRoleName(AppDbContext db)
             "UPDATE `Roles` SET `RoleName` = 'MD' WHERE `RoleName` = 'MT'");
     }
     catch (Exception)
+    {
+    }
+}
+
+static async Task EnsureAuditLog(AppDbContext db)
+{
+    try
+    {
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            CREATE TABLE IF NOT EXISTS `AuditLogs` (
+              `AuditId` int NOT NULL AUTO_INCREMENT,
+              `UserId` int NOT NULL,
+              `ActorName` varchar(120) NOT NULL,
+              `Action` varchar(40) NOT NULL,
+              `Detail` varchar(500) NOT NULL,
+              `CreatedAt` datetime(6) NOT NULL,
+              PRIMARY KEY (`AuditId`),
+              KEY `IX_AuditLogs_CreatedAt` (`CreatedAt`)
+            ) CHARACTER SET utf8mb4
+            """);
+    }
+    catch (Exception ex) when (AlreadyPresent(ex))
     {
     }
 }

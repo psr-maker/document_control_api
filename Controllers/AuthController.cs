@@ -1,5 +1,6 @@
 ﻿
 using dmc_software.DBContext;
+using dmc_software.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authentication;
@@ -131,6 +132,8 @@ namespace dmc_software.Controllers
                 }
             );
 
+            await AuditLogWriter.Write(_context, user.UserId, user.UName, "Login", user.Email);
+
             return Ok(new
             {
                 success = true,
@@ -148,6 +151,20 @@ namespace dmc_software.Controllers
         [HttpPost("logout")]
         public async Task<IActionResult> Logout()
         {
+            var raw = User.FindFirstValue(ClaimTypes.NameIdentifier)
+                ?? User.FindFirstValue("UserId");
+            int.TryParse(raw, out int userId);
+            var name = User.FindFirstValue(ClaimTypes.Name) ?? "";
+            if (userId > 0)
+            {
+                await AuditLogWriter.Write(
+                    _context,
+                    userId,
+                    name,
+                    "Logout",
+                    string.IsNullOrWhiteSpace(name) ? "Signed out" : name);
+            }
+
             await HttpContext.SignOutAsync(
                 CookieAuthenticationDefaults.AuthenticationScheme
             );

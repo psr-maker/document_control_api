@@ -101,6 +101,7 @@
             public string DocTypeCode { get; set; } = null!;
             public string DocTypeName { get; set; } = null!;
             public int DeptId { get; set; }
+            public bool Status { get; set; } = true;
         }
 
         public class SaveDocumentAccessRequest

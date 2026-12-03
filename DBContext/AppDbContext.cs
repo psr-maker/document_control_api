@@ -30,6 +30,7 @@ namespace dmc_software.DBContext
         public DbSet<DocumentAccess> DocumentAccess { get; set; }
         public DbSet<DocumentAcknowledgement> DocumentAcknowledgements { get; set; }
         public DbSet<Notification> Notifications { get; set; }
+        public DbSet<AuditLog> AuditLogs { get; set; }
 
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)

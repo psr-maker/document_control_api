@@ -1,5 +1,6 @@
 ﻿
 using dmc_software.DBContext;
+using dmc_software.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
@@ -38,6 +39,7 @@ namespace dmc_software.Controllers
 
             _context.Roles.Add(role);
             await _context.SaveChangesAsync();
+            await AuditLogWriter.Write(_context, User, "Role created", role.RoleName);
 
             return Ok(new { message = "Role added successfully." });
         }
@@ -57,6 +59,7 @@ namespace dmc_software.Controllers
 
             _context.Departments.Add(department);
             await _context.SaveChangesAsync();
+            await AuditLogWriter.Write(_context, User, "Department created", department.DeptName ?? "");
             return Ok(new { message = "Department added successfully." });
         }
 
@@ -142,6 +145,7 @@ namespace dmc_software.Controllers
 
             _context.Users.Add(user);
             await _context.SaveChangesAsync();
+            await AuditLogWriter.Write(_context, User, "User created", user.UName);
 
             return Ok(new { message = "User added successfully." });
         }
@@ -217,11 +221,16 @@ namespace dmc_software.Controllers
                 DocTypeCode = request.DocTypeCode.Trim(),
                 DocTypeName = request.DocTypeName.Trim(),
                 DeptId = request.DeptId,
-                Status = true
+                Status = request.Status
             };
 
             _context.DocumentTypes.Add(documentType);
             await _context.SaveChangesAsync();
+            await AuditLogWriter.Write(
+                _context,
+                User,
+                "Document type created",
+                $"{documentType.DocTypeName} ({documentType.DocTypeCode})");
 
             return Ok(new
             {
@@ -454,6 +463,7 @@ namespace dmc_software.Controllers
                 user.Status = true;
 
                 await _context.SaveChangesAsync();
+                await AuditLogWriter.Write(_context, User, "User approved", user.UName);
 
                 return Ok(new
                 {
@@ -467,6 +477,7 @@ namespace dmc_software.Controllers
                 _context.Users.Remove(user);
 
                 await _context.SaveChangesAsync();
+                await AuditLogWriter.Write(_context, User, "User deleted", user.UName);
 
                 return Ok(new
                 {
@@ -486,6 +497,8 @@ namespace dmc_software.Controllers
 
             if (user == null)
                 return NotFound("User not found.");
+
+            var previousName = user.UName;
 
             // Check duplicate email
             if (await _context.Users.AnyAsync(x =>
@@ -552,6 +565,11 @@ namespace dmc_software.Controllers
             user.Status = request.Status;
 
             await _context.SaveChangesAsync();
+            var nextName = user.UName ?? "";
+            var userDetail = string.Equals(previousName, nextName, StringComparison.OrdinalIgnoreCase)
+                ? nextName
+                : $"{previousName} -> {nextName}";
+            await AuditLogWriter.Write(_context, User, "User updated", userDetail);
 
             return Ok(new
             {
@@ -631,6 +649,7 @@ namespace dmc_software.Controllers
                 request.NewPassword);
 
             await _context.SaveChangesAsync();
+            await AuditLogWriter.Write(_context, User, "Password changed", user.UName);
 
             return Ok(new
             {
@@ -747,6 +766,11 @@ namespace dmc_software.Controllers
             _context.Permissions.AddRange(newPermissions);
 
             await _context.SaveChangesAsync();
+            await AuditLogWriter.Write(
+                _context,
+                User,
+                "Permission set",
+                $"Account permissions updated for {request.Users.Count} user{(request.Users.Count == 1 ? "" : "s")}");
 
             return Ok(new
             {
@@ -759,7 +783,177 @@ namespace dmc_software.Controllers
 
         
         
+        [HttpPut("departments/{id}")]
+        [AdminOnly]
+        public async Task<IActionResult> UpdateDepartment(int id, DepartmentRequest request)
+        {
+            var department = await _context.Departments
+                .FirstOrDefaultAsync(item => item.DeptId == id);
+            if (department == null)
+                return NotFound(new { message = "Department not found." });
+
+            var previousName = department.DeptName;
+            var previousCode = department.DeptCode;
+            var code = request.DeptCode?.Trim() ?? "";
+            var name = request.DeptName?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(code) || string.IsNullOrWhiteSpace(name))
+                return BadRequest(new { message = "Department code and name are required." });
+
+            bool codeTaken = await _context.Departments.AnyAsync(item =>
+                item.DeptId != id && item.DeptCode.ToLower() == code.ToLower());
+            if (codeTaken)
+                return BadRequest(new { message = "Department code already exists." });
+
+            department.DeptCode = code;
+            department.DeptName = name;
+            department.Status = request.Status;
+            await _context.SaveChangesAsync();
+            await AuditLogWriter.Write(
+                _context,
+                User,
+                "Department updated",
+                ChangedText(previousName, name, previousCode, code));
+            return Ok(new { message = "Department updated." });
+        }
+
+        [HttpPut("document-types/{id}")]
+        [AdminOnly]
+        public async Task<IActionResult> UpdateDocumentType(int id, DocumentTypeRequest request)
+        {
+            var documentType = await _context.DocumentTypes
+                .FirstOrDefaultAsync(item => item.DocTypeId == id);
+            if (documentType == null)
+                return NotFound(new { message = "Document type not found." });
+
+            var previousName = documentType.DocTypeName;
+            var previousCode = documentType.DocTypeCode;
+            var code = request.DocTypeCode?.Trim() ?? "";
+            var name = request.DocTypeName?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(code) || string.IsNullOrWhiteSpace(name))
+                return BadRequest(new { message = "Document type code and name are required." });
+
+            bool departmentExists = await _context.Departments
+                .AnyAsync(item => item.DeptId == request.DeptId);
+            if (!departmentExists)
+                return BadRequest(new { message = "Department not found." });
+
+            bool codeTaken = await _context.DocumentTypes.AnyAsync(item =>
+                item.DocTypeId != id && item.DocTypeCode.ToLower() == code.ToLower());
+            if (codeTaken)
+                return BadRequest(new { message = "Document type code already exists." });
+
+            documentType.DocTypeCode = code;
+            documentType.DocTypeName = name;
+            documentType.DeptId = request.DeptId;
+            documentType.Status = request.Status;
+            await _context.SaveChangesAsync();
+            await AuditLogWriter.Write(
+                _context,
+                User,
+                "Document type updated",
+                ChangedText(previousName, name, previousCode, code));
+            return Ok(new { message = "Document type updated." });
+        }
+
         // DELETE ***********************************************************************
+
+        [HttpDelete("external-types/{id}")]
+        [AdminOnly]
+        public async Task<IActionResult> DeleteExternalType(int id)
+        {
+            var externalType = await _context.ExternalTypes
+                .FirstOrDefaultAsync(item => item.ExternalTypId == id);
+            if (externalType == null)
+                return NotFound(new { message = "External type not found." });
+
+            if (await _context.Users.AnyAsync(user => user.ExternalTypId == id))
+            {
+                return BadRequest(new
+                {
+                    message = "This external type is still assigned to users, so it stays."
+                });
+            }
+
+            var name = externalType.ExternalTypName;
+            _context.ExternalTypes.Remove(externalType);
+            await _context.SaveChangesAsync();
+            await AuditLogWriter.Write(_context, User, "External type deleted", name);
+            return Ok(new { message = "External type removed." });
+        }
+
+        [HttpDelete("roles/{id}")]
+        [AdminOnly]
+        public async Task<IActionResult> DeleteRole(int id)
+        {
+            var role = await _context.Roles.FirstOrDefaultAsync(item => item.RoleId == id);
+            if (role == null)
+                return NotFound(new { message = "Role not found." });
+
+            if (await _context.Users.AnyAsync(user => user.RoleId == id))
+                return BadRequest(new { message = "This role is still assigned to users, so it stays." });
+
+            var name = role.RoleName;
+            _context.Roles.Remove(role);
+            await _context.SaveChangesAsync();
+            await AuditLogWriter.Write(_context, User, "Role deleted", name);
+            return Ok(new { message = "Role removed." });
+        }
+
+        [HttpDelete("departments/{id}")]
+        [AdminOnly]
+        public async Task<IActionResult> DeleteDepartment(int id)
+        {
+            var department = await _context.Departments
+                .FirstOrDefaultAsync(item => item.DeptId == id);
+            if (department == null)
+                return NotFound(new { message = "Department not found." });
+
+            bool usedByUsers = await _context.Users.AnyAsync(user => user.DeptId == id);
+            bool usedByDocuments = await _context.Documents.AnyAsync(document => document.DeptId == id);
+            bool usedByTypes = await _context.DocumentTypes.AnyAsync(type => type.DeptId == id);
+            if (usedByUsers || usedByDocuments || usedByTypes)
+            {
+                return BadRequest(new
+                {
+                    message = "This department is still used by users or documents, so it stays."
+                });
+            }
+
+            var name = department.DeptName;
+            _context.Departments.Remove(department);
+            await _context.SaveChangesAsync();
+            await AuditLogWriter.Write(_context, User, "Department deleted", name ?? "");
+            return Ok(new { message = "Department removed." });
+        }
+
+        [HttpDelete("document-types/{id}")]
+        [AdminOnly]
+        public async Task<IActionResult> DeleteDocumentType(int id)
+        {
+            var documentType = await _context.DocumentTypes
+                .FirstOrDefaultAsync(item => item.DocTypeId == id);
+            if (documentType == null)
+                return NotFound(new { message = "Document type not found." });
+
+            if (await _context.Documents.AnyAsync(document => document.DocumentTypeId == id))
+            {
+                return BadRequest(new
+                {
+                    message = "This document type is still used by documents, so it stays."
+                });
+            }
+
+            var access = await _context.DocumentAccess
+                .Where(row => row.Scope == "Type" && row.TargetId == id)
+                .ToListAsync();
+            if (access.Count > 0) _context.DocumentAccess.RemoveRange(access);
+
+            var label = $"{documentType.DocTypeName} ({documentType.DocTypeCode})";
+            _context.DocumentTypes.Remove(documentType);
+            await _context.SaveChangesAsync();
+            await AuditLogWriter.Write(_context, User, "Document type deleted", label);
+            return Ok(new { message = "Document type removed." });
+        }
 
         [HttpDelete("users/{id}")]
         [AdminOnly]
@@ -806,6 +1000,7 @@ namespace dmc_software.Controllers
 
             _context.Users.Remove(user);
             await _context.SaveChangesAsync();
+            await AuditLogWriter.Write(_context, User, "User deleted", user.UName);
 
             return Ok(new
             {
@@ -816,6 +1011,17 @@ namespace dmc_software.Controllers
 
 
         //----------------------------------------------------------------------------------------------
+        static string ChangedText(string beforeName, string afterName, string beforeCode, string afterCode)
+        {
+            var parts = new List<string>();
+            if (!string.Equals(beforeName?.Trim(), afterName?.Trim(), StringComparison.OrdinalIgnoreCase))
+                parts.Add($"{beforeName} -> {afterName}");
+            if (!string.Equals(beforeCode?.Trim(), afterCode?.Trim(), StringComparison.OrdinalIgnoreCase))
+                parts.Add($"{beforeCode} -> {afterCode}");
+            if (parts.Count == 0) return afterName ?? "";
+            return string.Join(", ", parts);
+        }
+
         static bool PasswordMatches(Users user,string password,PasswordHasher<Users> hasher)
         {
             var stored = user.Password ?? "";

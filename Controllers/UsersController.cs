@@ -1,4 +1,5 @@
 ﻿using dmc_software.DBContext;
+using dmc_software.Services;
 using ICSharpCode.SharpZipLib.Zip;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
@@ -1834,6 +1835,12 @@ namespace dmc_software.Controllers
             }
 
             await _context.SaveChangesAsync();
+            var targetName = await AuditTargetName(scope, request.TargetId);
+            await AuditLogWriter.Write(
+                _context,
+                User,
+                "Permission set",
+                $"{scope} {targetName}: {string.Join(", ", actions)} for {knownUsers.Count} user{(knownUsers.Count == 1 ? "" : "s")}");
             return Ok(new { message = "Access saved." });
         }
 
@@ -1935,6 +1942,7 @@ namespace dmc_software.Controllers
 
             _context.Folders.Add(folder);
             await _context.SaveChangesAsync();
+            await AuditLogWriter.Write(_context, User, "Folder created", folder.FolderName);
 
             return Ok(new
             {
@@ -2164,6 +2172,12 @@ namespace dmc_software.Controllers
 
                     await transaction.CommitAsync();
 
+                    await AuditLogWriter.Write(
+                        _context,
+                        User,
+                        "Document uploaded",
+                        $"{document.DocumentName} ({document.DocumentCode})");
+
                     string? emailNotice = null;
                     if (hasFile &&
                         recipientIds.Count > 0 &&
@@ -2290,6 +2304,11 @@ namespace dmc_software.Controllers
                     document.UpdatedAt = DateTime.Now;
                     await _context.SaveChangesAsync();
                     await transaction.CommitAsync();
+                    await AuditLogWriter.Write(
+                        _context,
+                        User,
+                        "Revision uploaded",
+                        $"{document.DocumentName} ({document.DocumentCode})");
                     return Ok(new
                     {
                         message = "Revision file uploaded.",
@@ -2316,6 +2335,11 @@ namespace dmc_software.Controllers
 
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
+                await AuditLogWriter.Write(
+                    _context,
+                    User,
+                    "Document uploaded",
+                    $"{document.DocumentName} ({document.DocumentCode})");
 
                 var uploadRecipients = await _context.Shares.AsNoTracking()
                     .Where(share =>
@@ -3017,6 +3041,11 @@ namespace dmc_software.Controllers
                 _context.DocumentFiles.Add(documentFile);
                 document.UpdatedAt = DateTime.UtcNow;
                 await _context.SaveChangesAsync();
+                await AuditLogWriter.Write(
+                    _context,
+                    User,
+                    "Revision uploaded",
+                    $"{document.DocumentName} ({document.DocumentCode})");
 
                 return Ok(new
                 {
@@ -3149,6 +3178,12 @@ namespace dmc_software.Controllers
                     "<p>A new revision was submitted and is waiting for your approval.</p>" +
                     revisionLines +
                     "<p>Sign in to DocuCore and open Pending approval.</p>");
+
+                await AuditLogWriter.Write(
+                    _context,
+                    User,
+                    "Revision uploaded",
+                    $"{document.DocumentName} ({document.DocumentCode}) Rev {revision.RevisionNumber}");
 
                 return Ok(new
                 {
@@ -3289,6 +3324,12 @@ namespace dmc_software.Controllers
                 "<p>A document was submitted and is waiting for your approval.</p>" +
                 DocumentLines(document.DocumentName, document.DocumentCode, revision.RevisionNumber) +
                 "<p>Sign in to DocuCore and open Pending approval.</p>");
+
+            await AuditLogWriter.Write(
+                _context,
+                User,
+                "Document submitted",
+                $"{document.DocumentName} ({document.DocumentCode}) Rev {revision.RevisionNumber}");
 
             return Ok(new
             {
@@ -3452,6 +3493,11 @@ namespace dmc_software.Controllers
             }
 
             await _context.SaveChangesAsync();
+            await AuditLogWriter.Write(
+                _context,
+                User,
+                "Document edited",
+                $"{document.DocumentName} ({document.DocumentCode})");
 
             return Ok(new
             {
@@ -3734,6 +3780,12 @@ namespace dmc_software.Controllers
                 }
             }
 
+            await AuditLogWriter.Write(
+                _context,
+                User,
+                "Document deleted",
+                $"{document.DocumentName} ({document.DocumentCode})");
+
             return Ok(new
             {
                 message = "Document rejected and deleted.",
@@ -3821,6 +3873,12 @@ namespace dmc_software.Controllers
                 DocumentLines(document.DocumentName, document.DocumentCode, revision.RevisionNumber) +
                 "<p>Sign in to DocuCore and open documents waiting to be published.</p>");
 
+            await AuditLogWriter.Write(
+                _context,
+                User,
+                "Document approved",
+                $"{document.DocumentName} ({document.DocumentCode}) Rev {revision.RevisionNumber}");
+
             return Ok(new
             {
                 message = "Document approved successfully.",
@@ -3905,6 +3963,11 @@ namespace dmc_software.Controllers
             await _context.SaveChangesAsync();
 
             await NotifyPublished(document, revision.RevisionNumber);
+            await AuditLogWriter.Write(
+                _context,
+                User,
+                "Document published",
+                $"{document.DocumentName} ({document.DocumentCode}) Rev {revision.RevisionNumber}");
 
             return Ok(new
             {
@@ -3985,6 +4048,12 @@ namespace dmc_software.Controllers
                             revision.RevisionNumber) +
                         "<p>Sign in to DocuCore and open documents waiting to be published.</p>");
                 }
+
+                await AuditLogWriter.Write(
+                    _context,
+                    User,
+                    "Revision approved",
+                    $"{approvedDocument?.DocumentName ?? "Document"} Rev {revision.RevisionNumber}");
 
                 return Ok(new
                 {
@@ -4089,6 +4158,11 @@ namespace dmc_software.Controllers
                 await transaction.CommitAsync();
 
                 await NotifyPublished(document, revision.RevisionNumber);
+                await AuditLogWriter.Write(
+                    _context,
+                    User,
+                    "Revision published",
+                    $"{document.DocumentName} ({document.DocumentCode}) Rev {revision.RevisionNumber}");
 
                 return Ok(new
                 {
@@ -4154,6 +4228,7 @@ namespace dmc_software.Controllers
             // Delete empty folder
             _context.Folders.Remove(folder);
             await _context.SaveChangesAsync();
+            await AuditLogWriter.Write(_context, User, "Folder deleted", folder.FolderName);
 
             return Ok(new
             {
@@ -4436,6 +4511,14 @@ namespace dmc_software.Controllers
             }));
         }
 
+        static string AckSourceName(int id) => id switch
+        {
+            1 => "Internal",
+            2 => "External",
+            3 => "Both",
+            _ => ""
+        };
+
         [HttpGet("acknowledgements")]
         public async Task<IActionResult> GetAcknowledgements()
         {
@@ -4500,14 +4583,13 @@ namespace dmc_software.Controllers
             var historyDocuments = await _context.Documents.AsNoTracking()
                 .Where(document =>
                     document.CurrentPublishedRevisionId != null &&
-                    (seeAll
-                        ? document.OwnerId == userId
-                        : document.OwnerId == userId ||
-                          _context.Shares.Any(share =>
-                              share.DocumentId == document.DocumentId &&
-                              share.SharedWithUserId == userId &&
-                              share.IsActive &&
-                              share.CanView)))
+                    (seeAll ||
+                     document.OwnerId == userId ||
+                     _context.Shares.Any(share =>
+                         share.DocumentId == document.DocumentId &&
+                         share.SharedWithUserId == userId &&
+                         share.IsActive &&
+                         share.CanView)))
                 .Select(document => new
                 {
                     document.DocumentId,
@@ -4588,20 +4670,39 @@ namespace dmc_software.Controllers
                 {
                     document.DocumentId,
                     document.DocumentName,
-                    document.DocumentCode
+                    document.DocumentCode,
+                    document.DocumentSourceId,
+                    document.DocumentTypeId
                 })
                 .ToListAsync();
+            var typeIds = documents.Select(document => document.DocumentTypeId).Distinct().ToList();
+            var typeNames = (await _context.DocumentTypes.AsNoTracking()
+                .Where(type => typeIds.Contains(type.DocTypeId))
+                .Select(type => new { type.DocTypeId, type.DocTypeCode, type.DocTypeName })
+                .ToListAsync())
+                .ToDictionary(
+                    type => type.DocTypeId,
+                    type => string.IsNullOrWhiteSpace(type.DocTypeName) ? type.DocTypeCode : type.DocTypeName);
             var people = await (
                 from user in _context.Users.AsNoTracking()
                 join dept in _context.Departments.AsNoTracking()
                     on user.DeptId equals dept.DeptId into departments
                 from dept in departments.DefaultIfEmpty()
+                join role in _context.Roles.AsNoTracking()
+                    on user.RoleId equals role.RoleId into roles
+                from role in roles.DefaultIfEmpty()
+                join externalType in _context.ExternalTypes.AsNoTracking()
+                    on user.ExternalTypId equals externalType.ExternalTypId into externalTypes
+                from externalType in externalTypes.DefaultIfEmpty()
                 where userIds.Contains(user.UserId)
                 select new
                 {
                     user.UserId,
                     user.UName,
-                    Department = dept == null ? "" : dept.DeptName
+                    user.UserType,
+                    Department = dept == null ? "" : dept.DeptName,
+                    RoleName = role == null ? "" : role.RoleName,
+                    ExternalType = externalType == null ? "" : externalType.ExternalTypName
                 }).ToListAsync();
             var remarksByUser = await RemarkTextByUser(documentIds);
 
@@ -4627,6 +4728,14 @@ namespace dmc_software.Controllers
                     row.Status,
                     row.SentAt,
                     row.AcknowledgedAt,
+                    documentSource = document == null ? "" : AckSourceName(document.DocumentSourceId),
+                    documentType = document != null && typeNames.TryGetValue(document.DocumentTypeId, out var typeName)
+                        ? typeName
+                        : "",
+                    recipientUserType = recipient == null ? "" : (recipient.UserType ? "Internal" : "External"),
+                    recipientRole = recipient == null
+                        ? ""
+                        : (recipient.UserType ? recipient.RoleName : recipient.ExternalType),
                     remarkIssued = row.RevisionId is int revisionId &&
                         remarksByUser.ContainsKey($"{row.DocumentId}:{revisionId}:{row.RecipientUserId}"),
                     remarkText = row.RevisionId is int remarkRevisionId &&
@@ -4697,7 +4806,7 @@ namespace dmc_software.Controllers
                     .Select(group => group.OrderByDescending(share => share.SharedAt).First());
                 foreach (var share in recipients)
                 {
-                    if (source.OwnerId != userId && share.UserId != userId) continue;
+                    if (!seeAll && source.OwnerId != userId && share.UserId != userId) continue;
                     if (rows.Any(row =>
                             row.DocumentId == revision.DocumentId &&
                             row.RecipientUserId == share.UserId &&
@@ -5603,6 +5712,67 @@ namespace dmc_software.Controllers
                 return "The document was saved, but email is not configured.";
             }
             return null;
+        }
+
+        private async Task<string> AuditTargetName(string scope, int targetId)
+        {
+            if (scope == "Folder")
+            {
+                return await _context.Folders.AsNoTracking()
+                    .Where(folder => folder.FolderId == targetId)
+                    .Select(folder => folder.FolderName)
+                    .FirstOrDefaultAsync() ?? $"folder {targetId}";
+            }
+            if (scope == "Document")
+            {
+                var name = await _context.Documents.AsNoTracking()
+                    .Where(document => document.DocumentId == targetId)
+                    .Select(document => document.DocumentName)
+                    .FirstOrDefaultAsync();
+                return string.IsNullOrWhiteSpace(name) ? $"document {targetId}" : name;
+            }
+            var typeName = await _context.DocumentTypes.AsNoTracking()
+                .Where(type => type.DocTypeId == targetId)
+                .Select(type => type.DocTypeName)
+                .FirstOrDefaultAsync();
+            return string.IsNullOrWhiteSpace(typeName) ? $"type {targetId}" : typeName;
+        }
+
+        [HttpGet("audit-log")]
+        public async Task<IActionResult> GetAuditLog()
+        {
+            int userId = GetUserId();
+            if (userId == 0)
+                return Unauthorized(new { message = "Please login." });
+            int roleId = await GetRoleId(userId);
+            if (roleId is not (1 or 2))
+                return StatusCode(403, new { message = "Only an admin or MD can view the audit log." });
+
+            var rows = await _context.AuditLogs.AsNoTracking()
+                .OrderByDescending(row => row.CreatedAt)
+                .Take(400)
+                .ToListAsync();
+            var userIds = rows.Select(row => row.UserId).Where(id => id > 0).Distinct().ToList();
+            var people = await _context.Users.AsNoTracking()
+                .Where(user => userIds.Contains(user.UserId))
+                .Select(user => new
+                {
+                    user.UserId,
+                    RoleName = user.UserType
+                        ? (user.Role != null ? user.Role.RoleName : "")
+                        : (user.ExternalType != null ? user.ExternalType.ExternalTypName : "")
+                })
+                .ToListAsync();
+            var roles = people.ToDictionary(person => person.UserId, person => person.RoleName ?? "");
+            return Ok(rows.Select(row => new
+            {
+                row.AuditId,
+                row.ActorName,
+                actorRole = roles.TryGetValue(row.UserId, out var role) ? role : "",
+                row.Action,
+                row.Detail,
+                row.CreatedAt
+            }));
         }
 
         // Get logged-in user's ID from authentication claims
