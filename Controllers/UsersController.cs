@@ -1895,12 +1895,11 @@ namespace dmc_software.Controllers
                 return BadRequest(new { message = "Invalid user." });
             }
 
-            int roleId = await GetRoleId(userId);
-            if (roleId != 2)
+            if (!await HasPermission(userId, "Create"))
             {
                 return StatusCode(403, new
                 {
-                    message = "Only an admin can create folders."
+                    message = "You don't have create permission."
                 });
             }
 
@@ -4526,7 +4525,7 @@ namespace dmc_software.Controllers
             if (userId == 0)
                 return Unauthorized(new { message = "User not logged in." });
 
-            bool seeAll = await GetRoleId(userId) == 2;
+            bool seeAll = await CanSeeCompanyAcks(userId);
             var query = _context.DocumentAcknowledgements.AsNoTracking().AsQueryable();
             if (!seeAll)
             {
@@ -4542,15 +4541,17 @@ namespace dmc_software.Controllers
                 from share in _context.Shares.AsNoTracking()
                 join document in _context.Documents.AsNoTracking()
                     on share.DocumentId equals document.DocumentId
-                where !seeAll &&
-                      share.SharedWithUserId == userId &&
-                      share.DocumentId.HasValue &&
+                where share.DocumentId.HasValue &&
+                      share.SharedWithUserId.HasValue &&
+                      (seeAll || share.SharedWithUserId == userId) &&
                       share.IsActive &&
                       share.CanView &&
-                      document.Status == "Published"
+                      (document.Status == "Published" ||
+                       document.CurrentPublishedRevisionId != null)
                 select new
                 {
                     DocumentId = share.DocumentId!.Value,
+                    RecipientUserId = share.SharedWithUserId!.Value,
                     share.SharedBy,
                     share.SharedAt,
                     document.DocumentName,
@@ -4558,11 +4559,14 @@ namespace dmc_software.Controllers
                     document.OwnerId,
                     document.CurrentPublishedRevisionId
                 }).ToListAsync())
-                .GroupBy(item => item.DocumentId)
+                .GroupBy(item => new { item.DocumentId, item.RecipientUserId })
                 .Select(group => group.OrderByDescending(item => item.SharedAt).First())
-                .Where(item => !rows.Any(row =>
-                    row.DocumentId == item.DocumentId &&
-                    row.RecipientUserId == userId))
+                .Where(item =>
+                    item.CurrentPublishedRevisionId.HasValue &&
+                    !rows.Any(row =>
+                        row.DocumentId == item.DocumentId &&
+                        row.RecipientUserId == item.RecipientUserId &&
+                        row.RevisionId == item.CurrentPublishedRevisionId))
                 .ToList();
 
             var revisionIds = sharedDocuments
@@ -4659,7 +4663,7 @@ namespace dmc_software.Controllers
 
             var userIds = rows
                 .SelectMany(row => new[] { row.SentBy, row.RecipientUserId })
-                .Concat(sharedDocuments.SelectMany(item => new[] { item.SharedBy, item.OwnerId, userId }))
+                .Concat(sharedDocuments.SelectMany(item => new[] { item.SharedBy, item.OwnerId, item.RecipientUserId }))
                 .Concat(historyDocuments.Select(document => document.OwnerId))
                 .Concat(historyShares.SelectMany(share => new[] { share.UserId, share.SharedBy }))
                 .Distinct()
@@ -4754,8 +4758,9 @@ namespace dmc_software.Controllers
             foreach (var item in sharedDocuments)
             {
                 int senderId = item.SharedBy > 0 ? item.SharedBy : item.OwnerId;
+                int recipientId = item.RecipientUserId;
                 var sender = people.FirstOrDefault(person => person.UserId == senderId);
-                var recipient = people.FirstOrDefault(person => person.UserId == userId);
+                var recipient = people.FirstOrDefault(person => person.UserId == recipientId);
                 string revisionNumber = "";
                 if (item.CurrentPublishedRevisionId is int revisionId &&
                     revisionNumbers.TryGetValue(revisionId, out var number))
@@ -4773,20 +4778,20 @@ namespace dmc_software.Controllers
                     sentBy = senderId,
                     sentByName = sender == null ? "" : sender.UName,
                     senderDepartment = sender == null ? "" : sender.Department,
-                    recipientUserId = userId,
+                    recipientUserId = recipientId,
                     recipientName = recipient == null ? "" : recipient.UName,
                     departmentName = recipient == null ? "" : recipient.Department,
                     status = "Pending",
                     sentAt = item.SharedAt,
                     acknowledgedAt = (DateTime?)null,
                     remarkIssued = item.CurrentPublishedRevisionId is int sharedRevision &&
-                        remarksByUser.ContainsKey($"{item.DocumentId}:{sharedRevision}:{userId}"),
+                        remarksByUser.ContainsKey($"{item.DocumentId}:{sharedRevision}:{recipientId}"),
                     remarkText = item.CurrentPublishedRevisionId is int sharedRevisionId &&
-                        remarksByUser.TryGetValue($"{item.DocumentId}:{sharedRevisionId}:{userId}", out var sharedRemark)
+                        remarksByUser.TryGetValue($"{item.DocumentId}:{sharedRevisionId}:{recipientId}", out var sharedRemark)
                         ? sharedRemark.Text
                         : "",
                     remarkAt = item.CurrentPublishedRevisionId is int sharedNotedRevision &&
-                        remarksByUser.TryGetValue($"{item.DocumentId}:{sharedNotedRevision}:{userId}", out var sharedNote)
+                        remarksByUser.TryGetValue($"{item.DocumentId}:{sharedNotedRevision}:{recipientId}", out var sharedNote)
                         ? sharedNote.At
                         : (DateTime?)null,
                     historical = false
@@ -5983,6 +5988,20 @@ namespace dmc_software.Controllers
             return await HasPermission(userId, "View") &&
                 await HasPermission(userId, "Download") &&
                 await HasDocumentAccess(userId, document, "Download");
+        }
+
+        private async Task<bool> CanSeeCompanyAcks(int userId)
+        {
+            string role = await (
+                from user in _context.Users.AsNoTracking()
+                join roleRow in _context.Roles.AsNoTracking()
+                    on user.RoleId equals roleRow.RoleId
+                where user.UserId == userId
+                select roleRow.RoleName
+            ).FirstOrDefaultAsync() ?? "";
+            return role.Equals("Admin", StringComparison.OrdinalIgnoreCase)
+                || role.Equals("MD", StringComparison.OrdinalIgnoreCase)
+                || role.Equals("MT", StringComparison.OrdinalIgnoreCase);
         }
 
         // Get logged-in user's role ID from database
